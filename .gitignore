@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+build/
+dist/
+
+# Experiment outputs and caches
+activations/
+out/
+results/*
+!results/README.md
+!results/*.csv
+!results/paper_summary.json
+logs/
+*.pt
+*.npz
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
