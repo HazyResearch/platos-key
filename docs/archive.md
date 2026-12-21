@@ -1,6 +1,6 @@
 # Plato's Key: Follow-Up Archive
 
-*Last updated: December 20, 2026 · [Blog post](https://hazyresearch.stanford.edu/blog/2026-11-25-platos-key) · [README](../README.md)*
+*Last updated: December 21, 2026 · [Blog post](https://hazyresearch.stanford.edu/blog/2026-11-25-platos-key) · [README](../README.md)*
 
 We are grateful to everyone who has explored and built on these results, and would love to learn about your work and add it here. Many entries below follow the [November 25, 2026 blog protocol](https://hazyresearch.stanford.edu/blog/2026-11-25-platos-key), so model pairs, controls, denominators, and dark-memory definitions vary across studies, and reported results reflect each author's evaluation. Feel free to open a pull request, post a GitHub issue, or email [vicheng@stanford.edu](mailto:vicheng@stanford.edu).
 
@@ -47,6 +47,11 @@ Note: [Borrowing Another Model's Eyes](https://arxiv.org/pdf/2612.22508) also po
 - **[The Platonic Representation Hypothesis has been Validated](https://andrewtrask.substack.com/p/the-platonic-representation-hypothesis)** (Trask): Examines implications of Plato's Key for training and distillation economics, AI safety, and intellectual property.
 - **[Latent Communication Is Not Communication](https://www.lesswrong.com/posts/axLNrhyh5PjfNsz4y/latent-communication-is-not-communication)** (Palnitkar): Examines what counts as communication when frozen models exchange hidden states.
 - **[The Plato's Key File](https://platoskey.novcog.us.com/)** (Novel Cognition): Walks through [the experiment](https://platoskey.novcog.us.com/what-they-did), [the numbers](https://platoskey.novcog.us.com/the-numbers), [dark memories](https://platoskey.novcog.us.com/dark-memories), [prior art](https://platoskey.novcog.us.com/prior-art), [foundations](https://platoskey.novcog.us.com/foundations), [community reactions](https://platoskey.novcog.us.com/community), and [implications](https://platoskey.novcog.us.com/implications).
+
+- **[Replacing the Hidden State Lowered Country Recall](https://github.com/Latent-One/cross-model-activation-mapping/blob/main/reports/2026-12-08-donor-residual-map-original-report.md)** (Patel, Latent One): Replacing Qwen3-1.7B-Base's hidden state with a mapped state from Qwen3-8B-Base dropped correct answers from 96 to 75 of 354 landmark-to-country questions. Quarter strength scored 94, and the preset check for beating the untouched model and the controls failed.
+- **[One Shared Fix Matched the Per-Question Map](https://github.com/Latent-One/cross-model-activation-mapping#text-models-qwen3-8b-base-and-qwen3-17b-base)** (Patel, Latent One): Adding a rotate-and-scale fix from Qwen3-8B-Base scored 39 of 64 country questions on Qwen3-1.7B-Base, against 35 for one shared fix. On later held-out sets the paired map and the shared fix scored 18 and 19 of 23, then 68 and 68, 60 and 59, and 73 and 73 on three sets of 96 sites.
+- **[The Answer Letter Fixed More Video Clips Than the Mapped State](https://github.com/Latent-One/cross-model-activation-mapping#video-models-qwen3-vl-8b-and-internvl35-8b)** (Patel, Latent One): After layer 27, a rotation from Qwen3-VL-8B matched InternVL3.5-8B to the same synthetic clip over its twin on 96 of 96 held-out clips. On 48 new scenes, moving Qwen's state fixed 14 of the 20 clips only Qwen got right and broke none of InternVL's 169 right answers. A nudge that only carried Qwen's letter fixed 18 and broke 4, so both finished at 183 of 192.
+- **[Report Transfer Matched the Answer Letter](https://github.com/Latent-One/cross-model-activation-mapping/blob/main/reports/2026-12-21-eidos-cyber-report-transfer-heldout.md)** (Patel, Latent One): A frozen map from Blackfrost Zero-Cool-Mini into Qwen3-0.6B scored 34 of 44 external report questions and 18 of 25 CrowdStrike questions, against 22 and 10 when Qwen read the report. A control that passed only the donor's answer letter scored 36 and 19, the same as the donor.
 
 ### Claire Wang's Sciscape Series
 
