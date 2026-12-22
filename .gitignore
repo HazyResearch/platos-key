@@ -23,3 +23,7 @@ logs/
 .DS_Store
 .vscode/
 .idea/
+
+# Lean 4 build artifacts
+.lake/
+formal/.lake/

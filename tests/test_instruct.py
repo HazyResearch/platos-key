@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -86,7 +87,7 @@ def test_wide_bands_and_rotation_drift_metrics() -> None:
 
 
 def test_instruct_cli_dry_runs(tmp_path: Path) -> None:
-    env = {"PYTHONPATH": str(REPO_ROOT / "src")}
+    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "src")}
     for stage in ("extract", "eval"):
         cp = subprocess.run(
             [
