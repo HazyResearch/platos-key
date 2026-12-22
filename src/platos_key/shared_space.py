@@ -110,6 +110,41 @@ class _ViewState:
     R: Optional[Tensor] = None
     scale: float = 1.0
     offset: Optional[Tensor] = None
+    loo_mse: float = 0.0
+    est_noise_var: float = 0.0
+    consensus_weight: float = 1.0
+
+
+def estimate_loo_view_variances(
+    loo_mses: Sequence[float],
+    *,
+    variance_floor: float = 1e-4,
+) -> tuple[list[float], list[float]]:
+    """Invert leave-one-out view MSEs into unbiased per-view noise variances and Gauss-Markov weights.
+
+    For M >= 3 views X_v = Z + eps_v with independent zero-mean noise of per-coordinate variance sigma_v^2,
+    the expected squared residual against the uniform leave-one-out mean Y_{-v} = (1 / (M - 1)) sum_{k != v} X_k is:
+        d_v = sigma_v^2 + (1 / (M - 1)^2) sum_{k != v} sigma_k^2.
+    Inverting this linear system in closed form recovers:
+        sigma_v^2 = ((M - 1)^2 / (M (M - 2))) * (d_v - (1 / (M (M - 1))) sum_{k=1}^M d_k).
+    Clamping at variance_floor yields normalized Gauss-Markov precision weights w_v proportional to 1 / sigma_v^2
+    with mean weight 1.0 across views. For M <= 2, views receive equal unit weights.
+    """
+    m = len(loo_mses)
+    if m == 0:
+        return [], []
+    floor = max(float(variance_floor), 1e-12)
+    if m <= 2:
+        variances = [max(0.5 * float(d), floor) for d in loo_mses]
+        return variances, [1.0] * m
+    d_vals = [float(d) for d in loo_mses]
+    baseline = sum(d_vals) / float(m * (m - 1))
+    prefactor = float((m - 1) ** 2) / float(m * (m - 2))
+    variances = [max(prefactor * (d - baseline), floor) for d in d_vals]
+    inv_vars = [1.0 / v for v in variances]
+    mean_inv = sum(inv_vars) / float(m)
+    weights = [iv / max(mean_inv, 1e-30) for iv in inv_vars]
+    return variances, weights
 
 
 class GPAHub:
@@ -118,18 +153,43 @@ class GPAHub:
     Each view v gets an exact semi-orthogonal map Q_v = P_v @ R_v (Q_v^T Q_v = I_r) into a single
     consensus space Z_bar. Transfer A -> B composes through the hub as Q_A @ Q_B^T = P_A (R_A R_B^T) P_B^T
     with projected RMS scale matching s_B / s_A (reducing identically to PCAProcrustes when M = 2).
+
+    When weighting="precision" (and M >= 3), consensus updates weight each view by its Gauss-Markov
+    inverse noise variance estimated in closed form from leave-one-out residuals against the other views.
     """
 
-    def __init__(self, rank: int = 1536, *, n_iters: int = 25, tol: float = 1e-7) -> None:
+    def __init__(
+        self,
+        rank: int = 1536,
+        *,
+        n_iters: int = 25,
+        tol: float = 1e-7,
+        weighting: str = "uniform",
+        variance_floor: float = 1e-4,
+    ) -> None:
+        if weighting not in ("uniform", "precision"):
+            raise ValueError(f"GPAHub weighting must be 'uniform' or 'precision', got {weighting!r}")
         self.rank = int(rank)
         self.n_iters = int(n_iters)
         self.tol = float(tol)
+        self.weighting = str(weighting)
+        self.variance_floor = float(variance_floor)
         self.rank_used: int = 0
         self.views: dict[str, _ViewState] = {}
         self.consensus_rows: list[int] = []
         self.consensus_row_to_idx: dict[int, int] = {}
         self.consensus: Optional[Tensor] = None
         self.history: list[dict[str, float]] = []
+
+    @property
+    def view_variances(self) -> dict[str, float]:
+        """Estimated per-view leave-one-out noise variances in the shared GPA space."""
+        return {name: float(v.est_noise_var) for name, v in self.views.items()}
+
+    @property
+    def consensus_weights(self) -> dict[str, float]:
+        """Per-view consensus weights (mean 1.0 across views; inverse-variance when weighting='precision')."""
+        return {name: float(v.consensus_weight) for name, v in self.views.items()}
 
     def fit(
         self,
@@ -240,12 +300,15 @@ class GPAHub:
         Z_bar = Z_bar / max(math.sqrt(float((Z_bar * Z_bar).sum()) / N), 1e-12)
 
         history: list[dict[str, float]] = []
+        view_names = list(views.keys())
         for it in range(1, self.n_iters + 1):
-            Z_new = torch.zeros((N, r), dtype=torch.float64, device=dev)
-            counts_new = torch.zeros((N, 1), dtype=torch.float64, device=dev)
+            aligned_by_view: dict[str, Tensor] = {}
+            unweighted_sum = torch.zeros((N, r), dtype=torch.float64, device=dev)
+            unweighted_cnt = torch.zeros((N, 1), dtype=torch.float64, device=dev)
             sq_err = 0.0
             n_obs = 0
-            for name, vs in views.items():
+            for name in view_names:
+                vs = views[name]
                 loc = v_local_idx[name]
                 pl = v_pool_idx[name].to(dev)
                 Xv = vs.U_norm[loc].to(dev)
@@ -257,11 +320,46 @@ class GPAHub:
                 t = my - c * (mx @ R)
                 vs.R, vs.scale, vs.offset = R.cpu(), c, t.cpu()
                 aligned = c * (Xv @ R) + t
+                aligned_by_view[name] = aligned
                 sq_err += float(((aligned - Yv) ** 2).sum())
                 n_obs += int(Xv.shape[0])
-                Z_new[pl] += aligned
-                counts_new[pl] += 1.0
-            Z_new = Z_new / counts_new.clamp_min(1.0)
+                unweighted_sum[pl] += aligned
+                unweighted_cnt[pl] += 1.0
+
+            loo_mses: list[float] = []
+            for name in view_names:
+                vs = views[name]
+                pl = v_pool_idx[name].to(dev)
+                aligned = aligned_by_view[name]
+                other_cnt = unweighted_cnt[pl] - 1.0
+                valid = other_cnt.squeeze(1) > 0.5
+                if bool(valid.any()):
+                    y_loo = (unweighted_sum[pl][valid] - aligned[valid]) / other_cnt[valid]
+                    d_v = float(((aligned[valid] - y_loo) ** 2).mean())
+                else:
+                    d_v = float(((aligned - Z_bar[pl]) ** 2).mean())
+                vs.loo_mse = d_v
+                loo_mses.append(d_v)
+
+            est_vars, prec_weights = estimate_loo_view_variances(
+                loo_mses, variance_floor=self.variance_floor
+            )
+            for name, ev, pw in zip(view_names, est_vars, prec_weights):
+                views[name].est_noise_var = ev
+                views[name].consensus_weight = pw if self.weighting == "precision" else 1.0
+
+            if self.weighting == "precision" and len(view_names) >= 3:
+                Z_new = torch.zeros((N, r), dtype=torch.float64, device=dev)
+                counts_new = torch.zeros((N, 1), dtype=torch.float64, device=dev)
+                for name in view_names:
+                    w_v = float(views[name].consensus_weight)
+                    pl = v_pool_idx[name].to(dev)
+                    Z_new[pl] += w_v * aligned_by_view[name]
+                    counts_new[pl] += w_v
+                Z_new = Z_new / counts_new.clamp_min(1e-12)
+            else:
+                Z_new = unweighted_sum / unweighted_cnt.clamp_min(1.0)
+
             Z_new = Z_new - Z_new.mean(0)
             Z_new = Z_new / max(math.sqrt(float((Z_new * Z_new).sum()) / N), 1e-12)
             rel_delta = float((Z_new - Z_bar).norm() / Z_bar.norm().clamp_min(1e-12))
@@ -270,6 +368,9 @@ class GPAHub:
             if rel_delta < self.tol:
                 break
 
+        final_aligned: dict[str, Tensor] = {}
+        final_sum = torch.zeros((N, r), dtype=torch.float64, device=dev)
+        final_cnt = torch.zeros((N, 1), dtype=torch.float64, device=dev)
         for name, vs in views.items():
             loc = v_local_idx[name]
             pl = v_pool_idx[name].to(dev)
@@ -281,6 +382,28 @@ class GPAHub:
             c = float(Yc.norm() / Xc.norm().clamp_min(1e-12))
             t = my - c * (mx @ R)
             vs.R, vs.scale, vs.offset = R.cpu(), c, t.cpu()
+            al = c * (Xv @ R) + t
+            final_aligned[name] = al
+            final_sum[pl] += al
+            final_cnt[pl] += 1.0
+
+        final_loo: list[float] = []
+        for name in view_names:
+            pl = v_pool_idx[name].to(dev)
+            al = final_aligned[name]
+            other_cnt = final_cnt[pl] - 1.0
+            valid = other_cnt.squeeze(1) > 0.5
+            if bool(valid.any()):
+                y_loo = (final_sum[pl][valid] - al[valid]) / other_cnt[valid]
+                d_v = float(((al[valid] - y_loo) ** 2).mean())
+            else:
+                d_v = float(((al - Z_bar[pl]) ** 2).mean())
+            views[name].loo_mse = d_v
+            final_loo.append(d_v)
+        est_vars, prec_weights = estimate_loo_view_variances(final_loo, variance_floor=self.variance_floor)
+        for name, ev, pw in zip(view_names, est_vars, prec_weights):
+            views[name].est_noise_var = ev
+            views[name].consensus_weight = pw if self.weighting == "precision" else 1.0
 
         self.views = views
         self.consensus_rows = pool_rows
@@ -288,6 +411,63 @@ class GPAHub:
         self.consensus = Z_bar.cpu()
         self.history = history
         return self
+
+    def encode_to_hub(self, src_view: str | _ViewState, Z_src: Tensor) -> Tensor:
+        """Map raw hidden states from src_view into the shared r-dim consensus hub in float64."""
+        va = self.views[src_view] if isinstance(src_view, str) else src_view
+        assert va.R is not None and va.offset is not None
+        X = f64(Z_src)
+        dev = X.device
+        factor = float(va.scale / max(va.rms_proj, 1e-12))
+        return factor * (((X - va.mu.to(dev)) @ va.P.to(dev)) @ va.R.to(dev)) + va.offset.to(dev)
+
+    def decode_from_hub(self, dst_view: str | _ViewState, H_hub: Tensor) -> Tensor:
+        """Decode r-dim consensus hub states back into dst_view's native hidden space in float32."""
+        vb = self.views[dst_view] if isinstance(dst_view, str) else dst_view
+        assert vb.R is not None and vb.offset is not None
+        H = f64(H_hub)
+        dev = H.device
+        inv_factor = float(vb.rms_proj / max(vb.scale, 1e-12))
+        out = vb.mu.to(dev) + inv_factor * (((H - vb.offset.to(dev)) @ vb.R.to(dev).T) @ vb.P.to(dev).T)
+        return out.float()
+
+    def pool_donors(
+        self,
+        donor_states: dict[str, Tensor],
+        dst_view: str | _ViewState,
+        *,
+        weighting: Optional[str] = None,
+    ) -> Tensor:
+        """Pool multiple donor hidden states in the consensus hub and decode into dst_view.
+
+        With a single donor {A: Z_A}, matches make_pair_map(A, dst_view).transform(Z_A) to machine precision.
+        With multiple donors and weighting='precision', weights each donor by its Gauss-Markov precision
+        1 / sigma_a^2 estimated from leave-one-out hub residuals.
+        """
+        if not donor_states:
+            raise ValueError("pool_donors requires at least one donor tensor")
+        mode = self.weighting if weighting is None else str(weighting)
+        if mode not in ("uniform", "precision"):
+            raise ValueError(f"pool_donors weighting must be 'uniform' or 'precision', got {mode!r}")
+        first = next(iter(donor_states.values()))
+        dev = first.device
+        n_rows = int(first.shape[0]) if first.dim() == 2 else 1
+        H_sum: Optional[Tensor] = None
+        w_tot = 0.0
+        for name, Z_d in donor_states.items():
+            if (int(Z_d.shape[0]) if Z_d.dim() == 2 else 1) != n_rows:
+                raise ValueError("pool_donors: all donor tensors must have identical row counts")
+            va = self.views[name]
+            if mode == "precision":
+                w = 1.0 / max(float(va.est_noise_var), self.variance_floor, 1e-12)
+            else:
+                w = 1.0
+            H_d = self.encode_to_hub(va, Z_d.to(dev))
+            H_sum = (w * H_d) if H_sum is None else (H_sum + w * H_d)
+            w_tot += w
+        assert H_sum is not None
+        out = self.decode_from_hub(dst_view, H_sum / max(w_tot, 1e-30))
+        return out.to(first.device)
 
     def make_pair_map(
         self,

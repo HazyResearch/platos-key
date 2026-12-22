@@ -35,8 +35,9 @@ from platos_key.shared_space import GPAHub, canonical_layers_from_selection, loa
 log = logging.getLogger("platos_key")
 
 
-def gpa_out_path(results_dir: Path, A: str, B: str) -> Path:
-    return results_dir / "gpa_hub" / f"{A}__{B}.json"
+def gpa_out_path(results_dir: Path, A: str, B: str, weighting: str = "uniform") -> Path:
+    subdir = "gpa_hub" if weighting == "uniform" else f"gpa_hub_{weighting}"
+    return results_dir / subdir / f"{A}__{B}.json"
 
 
 def fit_all_gpa_hubs(
@@ -51,6 +52,7 @@ def fit_all_gpa_hubs(
     outliers: str = "drop",
     device: torch.device | str = "cpu",
     n_iters: int = 25,
+    weighting: str = "uniform",
 ) -> dict[str, Any]:
     """Fit shared GPA consensus spaces at all requested ranks using each model's fixed median layer."""
     rec_data = {
@@ -59,7 +61,7 @@ def fit_all_gpa_hubs(
     }
     hubs: dict[int, GPAHub] = {}
     for r in ranks:
-        hub = GPAHub(rank=int(r), n_iters=n_iters).fit(rec_data, device=device)
+        hub = GPAHub(rank=int(r), n_iters=n_iters, weighting=weighting).fit(rec_data, device=device)
         hubs[int(r)] = hub
         log.info(
             "GPA shared space r=%d (used=%d): %d pool rows, %d iters, final_mse=%.5f",
@@ -148,6 +150,12 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap.add_argument("--pairs", default="all132", choices=("all132", "primary"))
     ap.add_argument("--ranks", default="256,512,1024,1536", help="comma-separated GPA ranks")
     ap.add_argument("--n-iters", type=int, default=25)
+    ap.add_argument(
+        "--weighting",
+        default="uniform",
+        choices=("uniform", "precision"),
+        help="GPA consensus weighting: uniform (default) or Gauss-Markov LOO precision",
+    )
     args = ap.parse_args(argv)
 
     cache_dir, results_dir = setup_run(args)
@@ -159,8 +167,8 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     if args.dry_run:
         for b in rec_order:
             for a in by_rec[b]:
-                done = gpa_out_path(results_dir, a, b).exists() and not args.force
-                print(f"  [shared_space] {a:15s} -> {b:15s}  status={'skip' if done else 'RUN '}")
+                done = gpa_out_path(results_dir, a, b, args.weighting).exists() and not args.force
+                print(f"  [shared_space:{args.weighting}] {a:15s} -> {b:15s}  status={'skip' if done else 'RUN '}")
         return
 
     facts = load_facts(args.facts)
@@ -168,30 +176,34 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     canon_layers = canonical_layers_from_selection(results_dir, all_models)
     hub_bundle = fit_all_gpa_hubs(
         facts, cache_dir, all_models, canon_layers, ranks,
-        outliers=args.outliers, device=device, n_iters=args.n_iters,
+        outliers=args.outliers, device=device, n_iters=args.n_iters, weighting=args.weighting,
     )
+    hub_subdir = "gpa_hub" if args.weighting == "uniform" else f"gpa_hub_{args.weighting}"
     if args.shard_id == 0:
         dump_json(
             {
                 "models": all_models,
                 "canonical_layers": canon_layers,
                 "ranks": list(ranks),
+                "weighting": args.weighting,
                 "hubs": {
                     str(r): {
                         "rank_used": hub_bundle["hubs"][r].rank_used,
                         "n_consensus_rows": len(hub_bundle["hubs"][r].consensus_rows),
                         "history": hub_bundle["hubs"][r].history,
                         "var_explained": {m: v.var_explained for m, v in hub_bundle["hubs"][r].views.items()},
+                        "view_variances": dict(hub_bundle["hubs"][r].view_variances),
+                        "consensus_weights": {m: v.consensus_weight for m, v in hub_bundle["hubs"][r].views.items()},
                     }
                     for r in ranks
                 },
             },
-            results_dir / "gpa_hub" / "hub_fit_summary.json",
+            results_dir / hub_subdir / "hub_fit_summary.json",
         )
 
     top_r = int(hub_bundle["top_rank"])
     for B in rec_order:
-        pending = [A for A in by_rec[B] if args.force or not gpa_out_path(results_dir, A, B).exists()]
+        pending = [A for A in by_rec[B] if args.force or not gpa_out_path(results_dir, A, B, args.weighting).exists()]
         if not pending:
             log.info("recipient %s: all %d GPA pairs complete", B, len(by_rec[B]))
             continue
@@ -204,7 +216,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 max_new_tokens=args.max_new_tokens, outliers=args.outliers, limit_rows=args.limit_rows,
             )
             for A, doc in outs.items():
-                out_p = gpa_out_path(results_dir, A, B)
+                out_p = gpa_out_path(results_dir, A, B, args.weighting)
                 dump_json(doc, out_p)
                 c = doc["conditions"]
                 log.info(

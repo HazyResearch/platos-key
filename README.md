@@ -106,7 +106,8 @@ For additional reading, talks, videos, and discussions, see [the full archive](d
 ## Repository Structure
 
 - **Plato's Key & patching:** [`PlatosKey`](src/platos_key/maps.py#L277) closed-form map and baselines in [`maps.py`](src/platos_key/maps.py), activation patching in [`extract.py`](src/platos_key/extract.py).
-- **Compact shared space & chaining:** Low-rank PCA maps in [`maps.py`](src/platos_key/maps.py), 12-model GPA in [`shared_space.py`](src/platos_key/shared_space.py), and multi-hop composition in [`chaining.py`](src/platos_key/chaining.py).
+- **Compact shared space & chaining:** Low-rank PCA maps in [`maps.py`](src/platos_key/maps.py), 12-model GPA (including inverse-variance precision consensus and multi-donor pooling) in [`shared_space.py`](src/platos_key/shared_space.py), and multi-hop composition in [`chaining.py`](src/platos_key/chaining.py).
+- **Theory diagnostics & formal proofs:** Procrustes RMS-vs-trace shrinkage, Gauss–Markov multi-donor consensus bounds, and RoPE KV-vs-residual intertwiner diagnostics in [`theory.py`](src/platos_key/theory.py), with machine-checked Lean 4 proofs in [`formal/`](formal/README.md).
 - **Dark memories:** Storage probes and recovery checks in [`dark_memories.py`](src/platos_key/dark_memories.py).
 - **Data & results:** 8,800 Wikidata triples in [`data/facts.jsonl`](data/facts.jsonl) and published paper tables in [`results/`](results/).
 - **Running code:** Two-model transfer script [`transfer.py`](transfer.py) and 12-suite reproduction CLI [`evaluate.py`](evaluate.py).
@@ -155,6 +156,10 @@ python evaluate.py --experiment transfer --results-dir out
 ```
 
 Run `python evaluate.py --list` to list all 12 experiments, and set `HF_TOKEN` when downloading gated Llama 3, Gemma 2, or Mistral checkpoints. Published paper results, selected layers, and checkpoint revisions are saved in [`results/`](results/).
+
+**Precision GPA Consensus, Multi-Donor Pooling, & Theory Diagnostics**
+
+Run `python -m platos_key.theory` (or pass `--cache-dir "$PLATOS_KEY_CACHE_DIR"`) for Procrustes shrinkage, leave-one-out view noise-variance, and RoPE KV-vs-residual intertwiner diagnostics, or pass `--weighting precision` to `--experiment shared-space`. Full Python examples (`GPAHub(weighting="precision")`, `hub.pool_donors(...)`) and Lean 4 build instructions (`cd formal && lake build`) are in [`formal/README.md`](formal/README.md).
 
 ## Citation
 

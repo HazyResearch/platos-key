@@ -400,3 +400,109 @@ def test_literature_baselines_exact_identities():
     mknn_explicit = float((nb_perm.gather(1, pos) == na).sum(dim=1).float().mean() / float(k_nn))
     mknn_vec = float((Ma * Mb.index_select(0, pi).index_select(1, pi)).sum()) / float(n * k_nn)
     assert math.isclose(mknn_explicit, mknn_vec, abs_tol=1e-6)
+
+
+def test_precision_gpa_hub_multi_donor_pooling_and_theory_diagnostics():
+    from platos_key.shared_space import estimate_loo_view_variances
+    from platos_key.theory import (
+        PANEL_ROPE_THETA,
+        gauss_markov_consensus_variance,
+        procrustes_shrinkage_report,
+        rope_kv_intertwiner_min_defect,
+    )
+
+    # 1. Exact closed-form LOO variance inversion (M >= 3)
+    true_vars = [0.02, 0.05, 0.30, 0.90]
+    m_views = len(true_vars)
+    loo_expected = [
+        true_vars[i] + sum(true_vars[j] for j in range(m_views) if j != i) / float((m_views - 1) ** 2)
+        for i in range(m_views)
+    ]
+    est_vars, gm_weights = estimate_loo_view_variances(loo_expected, variance_floor=1e-8)
+    for ev, tv in zip(est_vars, true_vars):
+        assert math.isclose(ev, tv, rel_tol=1e-10, abs_tol=1e-10)
+    assert math.isclose(sum(gm_weights) / m_views, 1.0, abs_tol=1e-10)
+    assert gm_weights[0] > gm_weights[1] > gm_weights[2] > gm_weights[3]
+
+    gm_rep = gauss_markov_consensus_variance(true_vars)
+    assert gm_rep["beats_every_single_view"]
+    assert gm_rep["optimal_variance"] < gm_rep["uniform_variance"]
+
+    # 2. Procrustes RMS vs. trace shrinkage identity
+    g = torch.Generator().manual_seed(2026)
+    n_train, n_test, r_lat = 96, 32, 10
+    Z_lat = torch.randn(n_train + n_test, r_lat, generator=g, dtype=torch.float64)
+    dims = [16, 20, 18, 22, 16, 24]
+    sigmas = [0.03, 0.04, 0.70, 0.75, 0.80, 0.85]
+    scales = [2.0, 3.0, 1.7, 2.4, 1.3, 2.8]
+    clean_views: dict[str, torch.Tensor] = {}
+    noisy_views: dict[str, torch.Tensor] = {}
+    for idx, (d_v, sig, sc) in enumerate(zip(dims, sigmas, scales)):
+        Q_v = haar_orthogonal(r_lat, d_v, seed=100 + idx)
+        bias_v = torch.randn(1, d_v, generator=g, dtype=torch.float64) * 1.5
+        clean = Z_lat @ Q_v * sc + bias_v
+        noise = torch.randn(n_train + n_test, d_v, generator=g, dtype=torch.float64) * (sig * sc)
+        clean_views[f"v{idx}"] = clean.float()
+        noisy_views[f"v{idx}"] = (clean + noise).float()
+
+    # Equal/expanding dim (d_A <= d_B: v0=16 -> v2=18) has alpha == 1, while contracting dim (v2=18 -> v0=16) has alpha < 1
+    sh_eq = procrustes_shrinkage_report(noisy_views["v0"][:n_train], noisy_views["v2"][:n_train])
+    assert math.isclose(sh_eq["subspace_norm_factor_alpha"], 1.0, rel_tol=1e-6)
+    assert math.isclose(sh_eq["s_trace"], sh_eq["procrustes_correlation_rho"] * sh_eq["s_rms"], rel_tol=1e-6)
+    assert math.isclose(sh_eq["rms_norm_retention"], 1.0, rel_tol=1e-5)
+    assert math.isclose(sh_eq["trace_norm_retention"], sh_eq["procrustes_correlation_rho"], rel_tol=1e-5)
+
+    sh_rect = procrustes_shrinkage_report(noisy_views["v2"][:n_train], noisy_views["v0"][:n_train])
+    assert sh_rect["subspace_norm_factor_alpha"] < 1.0
+    assert sh_rect["procrustes_correlation_rho"] < 0.99
+    assert math.isclose(sh_rect["s_ls"], sh_rect["procrustes_correlation_rho"] * sh_rect["s_proj_rms"], rel_tol=1e-6)
+    assert math.isclose(
+        sh_rect["s_trace"],
+        sh_rect["subspace_norm_factor_alpha"] * sh_rect["procrustes_correlation_rho"] * sh_rect["s_rms"],
+        rel_tol=1e-6,
+    )
+
+    # 3. Precision-weighted GPAHub & multi-donor pooling beat uniform GPAHub under heterogeneous view noise
+    rows = list(range(n_train))
+    train_data = {k: (rows, v[:n_train]) for k, v in noisy_views.items()}
+    hub_unif = GPAHub(rank=r_lat, n_iters=25, tol=1e-9, weighting="uniform").fit(train_data)
+    hub_prec = GPAHub(rank=r_lat, n_iters=25, tol=1e-9, weighting="precision").fit(train_data)
+
+    # Single-donor pool_donors matches make_pair_map.transform identically
+    t_v1 = noisy_views["v1"][n_train:]
+    assert torch.allclose(
+        hub_prec.pool_donors({"v1": t_v1}, "v0"),
+        hub_prec.make_pair_map("v1", "v0", tag="p10").transform(t_v1),
+        atol=1e-5,
+    )
+    assert hub_prec.views["v0"].consensus_weight > 5.0 * hub_prec.views["v5"].consensus_weight
+
+    target_clean = clean_views["v0"][n_train:]
+    donors_test = {f"v{i}": noisy_views[f"v{i}"][n_train:] for i in range(1, 6)}
+    pred_pool_unif = hub_unif.pool_donors(donors_test, "v0", weighting="uniform")
+    pred_pool_prec = hub_prec.pool_donors(donors_test, "v0", weighting="precision")
+    err_unif = float(((pred_pool_unif - target_clean) ** 2).mean())
+    err_prec = float(((pred_pool_prec - target_clean) ** 2).mean())
+    assert err_prec < 0.65 * err_unif
+
+    # 4. Schur RoPE KV-cache intertwiner defect (> 0 across distinct bases, == 0 on identical base & residual stream)
+    d_diff = rope_kv_intertwiner_min_defect(
+        PANEL_ROPE_THETA["gemma2-9b"], PANEL_ROPE_THETA["qwen2.5-7b"], d_head=128, plane_idx=2
+    )
+    assert not d_diff["exact_nonzero_kv_intertwiner_exists"]
+    assert d_diff["min_intertwiner_rms_defect"] > 1e-3
+    assert d_diff["residual_stream_defect"] == 0.0
+
+    d_same = rope_kv_intertwiner_min_defect(
+        PANEL_ROPE_THETA["qwen2.5-1.5b"], PANEL_ROPE_THETA["qwen2.5-14b"], d_head=128, plane_idx=2
+    )
+    assert d_same["exact_nonzero_kv_intertwiner_exists"]
+
+    from platos_key.theory import main as theory_cli_main, run_synthetic_demo
+
+    demo = run_synthetic_demo()
+    assert demo["heldout_clean_mse_precision"] < 0.75 * demo["heldout_clean_mse_uniform"]
+    assert demo["gauss_markov"]["variance_reduction_ratio"] < 0.7
+    theory_cli_main([])
+
+

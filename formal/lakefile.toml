@@ -1,0 +1,6 @@
+name = "platos_key_formal"
+version = "0.1.0"
+defaultTargets = ["PlatosKeyFormal"]
+
+[[lean_lib]]
+name = "PlatosKeyFormal"
