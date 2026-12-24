@@ -68,6 +68,7 @@ We are grateful to everyone who has explored and built on these results, and wou
 - **[The Platonic Representation Hypothesis has been Validated](https://andrewtrask.substack.com/p/the-platonic-representation-hypothesis)** (Trask): Examines implications of Plato's Key for training and distillation economics, AI safety, and intellectual property.
 - **[Latent Communication Is Not Communication](https://www.lesswrong.com/posts/axLNrhyh5PjfNsz4y/latent-communication-is-not-communication)** (Palnitkar): Examines what counts as communication when frozen models exchange hidden states.
 - **[The Plato's Key File](https://platoskey.novcog.us.com/)** (Novel Cognition): Walks through the experiments, controls, dark memories, and prior art in eight parts.
+- **[Plato's Tell](https://feedtheraccoon.com/plato-tell/)** (Northaven): Adapts Plato's Key to test whether a frozen linear probe for unresolved concerns transfers from Gemma 4 12B to two larger Gemma models and Qwen3-8B using layerwise rotations fitted on ordinary text without target labels. ([paper DOI](https://doi.org/10.83249/spm2-4903), [code](https://github.com/sequimelectronics/plato-tell))
 
 **Code & Demos**
 - **[The Jung–Plato Lattice](https://syn-ack.ai/posts/the-jung-plato-lattice)** (SynACK): Aligns five model families into a single 256-D consensus frame via Generalized Procrustes Analysis ([code](https://github.com/syn-ack-ai/jung-plato-lattice), [DOI](https://doi.org/10.5281/zenodo.24572076)).
